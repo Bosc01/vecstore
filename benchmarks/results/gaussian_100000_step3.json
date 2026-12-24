@@ -1,0 +1,62 @@
+{
+ "dataset": "gaussian",
+ "n": 100000,
+ "dim": 128,
+ "queries": 2000,
+ "top_k": 10,
+ "seed": 42,
+ "step": 3,
+ "label": "+ M 32",
+ "M": 32,
+ "ef_construction": 200,
+ "heuristic_select": true,
+ "layer0_full_links": true,
+ "faiss": "1.15.0",
+ "numpy": "2.5.5",
+ "python": "3.12.4",
+ "machine": "arm64",
+ "vecstore": [
+  {
+   "ef_search": 50,
+   "recall_at_10": 0.4305,
+   "distances": 3651
+  },
+  {
+   "ef_search": 100,
+   "recall_at_10": 0.622,
+   "distances": 6415
+  },
+  {
+   "ef_search": 200,
+   "recall_at_10": 0.8184,
+   "distances": 11514
+  },
+  {
+   "ef_search": 400,
+   "recall_at_10": 0.9474,
+   "distances": 20664
+  }
+ ],
+ "faiss_hnsw": [
+  {
+   "ef_search": 50,
+   "recall_at_10": 0.3913,
+   "distances": 3326
+  },
+  {
+   "ef_search": 100,
+   "recall_at_10": 0.5806,
+   "distances": 5821
+  },
+  {
+   "ef_search": 200,
+   "recall_at_10": 0.783,
+   "distances": 10461
+  },
+  {
+   "ef_search": 400,
+   "recall_at_10": 0.9322,
+   "distances": 18894
+  }
+ ]
+}

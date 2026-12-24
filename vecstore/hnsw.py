@@ -124,13 +124,21 @@ class HNSWIndex:
             return ordered
         rows = self._mat[ordered]
         pairwise = 1.0 - rows @ rows.T  # one gemm for all candidate pairs
-        d_query = [dist_cache[n] for n in ordered]
+        d_query = np.array([dist_cache[n] for n in ordered], dtype=pairwise.dtype)
+        # closer[p, c]: candidate c is closer to p than to the query. Each kept
+        # p rules out its whole row at once, so the array work is one step per
+        # neighbor kept, not one per candidate looked at.
+        closer = pairwise < d_query
+        blocked = np.zeros(len(ordered), dtype=bool)
         selected, pruned = [], []
         for i in range(len(ordered)):
             if len(selected) == M:
                 break
-            keep = not selected or bool(np.all(pairwise[i, selected] >= d_query[i]))
-            (selected if keep else pruned).append(i)
+            if blocked[i]:
+                pruned.append(i)
+            else:
+                selected.append(i)
+                blocked |= closer[i]
         for i in pruned:
             if len(selected) >= M:
                 break

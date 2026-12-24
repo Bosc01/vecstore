@@ -1,0 +1,62 @@
+{
+ "dataset": "glove",
+ "n": 10000,
+ "dim": 100,
+ "queries": 2000,
+ "top_k": 10,
+ "seed": 42,
+ "step": 1,
+ "label": "+ neighbor heuristic",
+ "M": 16,
+ "ef_construction": 50,
+ "heuristic_select": true,
+ "layer0_full_links": true,
+ "faiss": "1.15.0",
+ "numpy": "2.5.5",
+ "python": "3.13.18",
+ "machine": "x86_64",
+ "vecstore": [
+  {
+   "ef_search": 50,
+   "recall_at_10": 0.9629,
+   "distances": 893
+  },
+  {
+   "ef_search": 100,
+   "recall_at_10": 0.9875,
+   "distances": 1452
+  },
+  {
+   "ef_search": 200,
+   "recall_at_10": 0.997,
+   "distances": 2330
+  },
+  {
+   "ef_search": 400,
+   "recall_at_10": 0.9991,
+   "distances": 3644
+  }
+ ],
+ "faiss_hnsw": [
+  {
+   "ef_search": 50,
+   "recall_at_10": 0.9277,
+   "distances": 678
+  },
+  {
+   "ef_search": 100,
+   "recall_at_10": 0.966,
+   "distances": 1100
+  },
+  {
+   "ef_search": 200,
+   "recall_at_10": 0.9859,
+   "distances": 1780
+  },
+  {
+   "ef_search": 400,
+   "recall_at_10": 0.9955,
+   "distances": 2846
+  }
+ ]
+}

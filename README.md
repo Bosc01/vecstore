@@ -13,55 +13,173 @@ is doing?
 
 ## Benchmark results
 
-Apple M5 Air, 24GB RAM, Python 3.12, numpy 2.5.2, faiss-cpu 1.15.0 pinned to one thread.
-dim=128, top_k=10, 2000 queries over an i.i.d. Gaussian corpus normalized to unit length.
-Recall@10 is measured against exact inner-product ground truth (IndexFlatIP). Produced by
-`python compare.py --n 10000` and `--n 100000`. Latencies on a working laptop drift by tens
-of percent between runs; read the ratios, not the third decimal. Where a comparison is
-load-bearing, this README cites interleaved best-of-3 runs from a single process and says so.
+Apple M5, macOS 27.2.1, Python 3.12, numpy 2.5.2, faiss-cpu 1.15.0, one thread for every
+index. M=16, ef_construction=50, top_k=10, 2,000 queries. "gaussian" is random vectors with
+dim=128. "glove" is real word vectors with dim=100. Recall@10 is measured against the exact
+answer from FAISS Flat.
 
-| Algorithm            | p50 @ 10k | recall@10 @ 10k | p50 @ 100k | recall@10 @ 100k |
-|----------------------|-----------|-----------------|------------|------------------|
-| BruteForce (Python)  | 0.09 ms   | 1.000           | 4.11 ms    | 1.000            |
-| HNSW (Python, mine)  | 0.77 ms   | 0.601           | 1.52 ms    | 0.180            |
-| FAISS Flat (C++)     | 0.11 ms   | 1.000           | 2.77 ms    | 1.000            |
-| FAISS HNSW (C++)     | 0.05 ms   | 0.563           | 0.19 ms    | 0.164            |
+<!-- BEGIN latency: main -->
+**gaussian, n=10,000**, HNSW at ef_search=50
 
-An earlier version of this README headlined a 347x speedup of FAISS HNSW over Python brute
-force at 1M vectors. That number compared two indexes I did not write, against a brute force
-whose query path wasted time recomputing corpus norms on every call, and it came out of a
-harness that called `.search()` twice per FAISS query (inflating every FAISS latency 1.67x)
-and read percentiles one rank too high. All numbers above come from the fixed harness. The
-table stops at n=100k: a 100k build takes 153 to 287 s in a Python loop depending on machine
-load, which extrapolates to roughly an hour at 1M.
+| Index | p50 | p95 | p99 | recall@10 |
+|---|--:|--:|--:|--:|
+| brute force | 0.084 ms | 0.107 ms | 0.112 ms | 1.000 |
+| HNSW, heuristic off | 0.429 ms | 0.489 ms | 0.529 ms | 0.601 |
+| HNSW, heuristic on | 0.435 ms | 0.494 ms | 0.522 ms | 0.605 |
+| FAISS Flat | 0.061 ms | 0.062 ms | 0.068 ms | 1.000 |
+| FAISS HNSW | 0.028 ms | 0.033 ms | 0.036 ms | 0.563 |
 
-Two things in this table deserve attention. First, my brute force matches FAISS Flat at 10k
-(0.09 versus 0.11 ms): a single matmul over a contiguous unit-norm numpy matrix runs on
-Apple's Accelerate BLAS, and at a size that stays cache-friendly that is hard to beat from a
-per-query C++ scan. FAISS Flat pulls ahead at 100k. Second, both HNSW implementations
-collapse to under 0.19 recall at 100k. That is not a bug in either one, and most of it is
-the test data: random vectors have no cluster structure for a graph to follow. With the same
-settings and the same number of vectors, my index scores 0.756 on real word embeddings. The
-numbers are in "Real embeddings change the result" below.
+**gaussian, n=100,000**, HNSW at ef_search=50
 
-## My HNSW versus FAISS HNSW
+| Index | p50 | p95 | p99 | recall@10 |
+|---|--:|--:|--:|--:|
+| brute force | 1.229 ms | 1.461 ms | 1.508 ms | 1.000 |
+| HNSW, heuristic off | 0.616 ms | 0.759 ms | 0.827 ms | 0.180 |
+| HNSW, heuristic on | 0.629 ms | 0.778 ms | 0.856 ms | 0.192 |
+| FAISS Flat | 0.636 ms | 0.687 ms | 0.713 ms | 1.000 |
+| FAISS HNSW | 0.066 ms | 0.084 ms | 0.094 ms | 0.164 |
 
-At matched M=16, efConstruction=50, efSearch=50, n=10k: my index scores 0.601 recall@10 to
-FAISS's 0.563, and FAISS answers about 15x faster (0.05 versus 0.77 ms p50). The speed gap
-is C++ with SIMD and cache-friendly layout versus a Python interpreter loop; both walk the
-same layered-graph algorithm. The recall gap is a deliberate wiring choice, measured in
-"Two wiring decisions" below. At 100k the recall ordering holds (0.180 mine, 0.164 FAISS).
+**glove, n=10,000**, HNSW at ef_search=50
 
-My recall lead exists on random vectors only. On 100,000 GloVe word vectors with the same
-settings, FAISS finds 0.859 and my default finds 0.756, for about the same work (814 and 821
-distance calculations per query). The next section has the full comparison.
+| Index | p50 | p95 | p99 | recall@10 |
+|---|--:|--:|--:|--:|
+| brute force | 0.079 ms | 0.110 ms | 0.118 ms | 1.000 |
+| HNSW, heuristic off | 0.259 ms | 0.361 ms | 0.426 ms | 0.889 |
+| HNSW, heuristic on | 0.305 ms | 0.353 ms | 0.383 ms | 0.963 |
+| FAISS Flat | 0.053 ms | 0.055 ms | 0.059 ms | 1.000 |
+| FAISS HNSW | 0.019 ms | 0.022 ms | 0.025 ms | 0.928 |
 
-## Real embeddings change the result
+**glove, n=100,000**, HNSW at ef_search=50
 
-Four builds, each changing one more setting, on two kinds of data. `baseline` is the default
-of `HNSWIndex`: M=16, ef_construction=50, nearest-M neighbor selection. Each row keeps the
-changes of the rows above it. Cost is the number of distance calculations per query, which
-does not depend on the machine or its load. FAISS reports the same count.
+| Index | p50 | p95 | p99 | recall@10 |
+|---|--:|--:|--:|--:|
+| brute force | 1.152 ms | 1.318 ms | 1.357 ms | 1.000 |
+| HNSW, heuristic off | 0.331 ms | 0.531 ms | 0.661 ms | 0.756 |
+| HNSW, heuristic on | 0.406 ms | 0.512 ms | 0.570 ms | 0.905 |
+| FAISS Flat | 0.520 ms | 0.549 ms | 0.568 ms | 1.000 |
+| FAISS HNSW | 0.031 ms | 0.043 ms | 0.053 ms | 0.859 |
+<!-- END latency -->
+
+Two things stand out:
+
+- **On 100,000 real vectors, the graph beats my own exact scan.** At ef_search=50 it finds
+  90.5% of the true top 10 in 0.406 ms, and brute force takes 1.152 ms. On 10,000 vectors,
+  brute force is both faster and exact, so there is no reason to use the graph.
+- **FAISS is still faster.** FAISS HNSW answers in 0.031 ms on the same data, about 13x
+  faster than mine at the same ef_search. The next sections compare the two at similar
+  recall.
+
+How these were measured (`benchmarks/latency.py`): each run makes 5 passes over every index
+in one process and reverses the order on every other pass. The tables show the pass with the
+lowest p50. Every build and pass waited until the machine was at least 90% idle, on power,
+with a load of 3 or less. One of the 20 passes, on 10,000 random vectors, was still
+interrupted and ran about 1.5x slower on most indexes. The files in
+`benchmarks/latency_results/` hold every pass, and a test fails if the tables stop matching
+them.
+
+An earlier version of this README claimed a 347x speedup of FAISS HNSW over Python brute
+force at 1M vectors. That compared two indexes I did not write, against a brute force that
+recomputed every corpus norm on every query, with a harness that searched FAISS twice per
+query. All three are fixed.
+
+## ef_search moves along the curve
+
+ef_search is how many candidates a query keeps while it walks the graph. A higher value finds
+more of the true neighbors and takes longer, with no rebuild. A recall number means little
+without it.
+
+<!-- BEGIN latency: sweep -->
+**gaussian, n=10,000**: recall@10, p50. Brute force: 1.000, 0.084 ms
+
+| ef_search | HNSW, heuristic off | HNSW, heuristic on | FAISS HNSW | mine, heuristic on / FAISS HNSW, p50 |
+|--:|--:|--:|--:|--:|
+| 10 | 0.227, 0.128 ms | 0.228, 0.129 ms | 0.209, 0.008 ms | 15.6x |
+| 25 | 0.415, 0.244 ms | 0.421, 0.249 ms | 0.382, 0.016 ms | 15.6x |
+| 50 | 0.601, 0.429 ms | 0.605, 0.435 ms | 0.563, 0.028 ms | 15.3x |
+| 100 | 0.794, 0.735 ms | 0.801, 0.743 ms | 0.760, 0.055 ms | 13.6x |
+| 200 | 0.934, 1.292 ms | 0.940, 1.300 ms | 0.918, 0.115 ms | 11.3x |
+| 400 | 0.990, 2.229 ms | 0.990, 2.252 ms | 0.986, 0.250 ms | 9.0x |
+
+**gaussian, n=100,000**: recall@10, p50. Brute force: 1.000, 1.229 ms
+
+| ef_search | HNSW, heuristic off | HNSW, heuristic on | FAISS HNSW | mine, heuristic on / FAISS HNSW, p50 |
+|--:|--:|--:|--:|--:|
+| 10 | 0.047, 0.169 ms | 0.053, 0.171 ms | 0.043, 0.017 ms | 10.1x |
+| 25 | 0.106, 0.343 ms | 0.111, 0.348 ms | 0.093, 0.035 ms | 9.8x |
+| 50 | 0.180, 0.616 ms | 0.192, 0.629 ms | 0.164, 0.066 ms | 9.6x |
+| 100 | 0.299, 1.109 ms | 0.309, 1.125 ms | 0.270, 0.127 ms | 8.9x |
+| 200 | 0.463, 2.096 ms | 0.478, 2.136 ms | 0.426, 0.248 ms | 8.6x |
+| 400 | 0.653, 3.932 ms | 0.673, 4.006 ms | 0.619, 0.501 ms | 8.0x |
+
+**glove, n=10,000**: recall@10, p50. Brute force: 1.000, 0.079 ms
+
+| ef_search | HNSW, heuristic off | HNSW, heuristic on | FAISS HNSW | mine, heuristic on / FAISS HNSW, p50 |
+|--:|--:|--:|--:|--:|
+| 10 | 0.710, 0.088 ms | 0.816, 0.099 ms | 0.733, 0.006 ms | 15.2x |
+| 25 | 0.827, 0.158 ms | 0.919, 0.179 ms | 0.865, 0.011 ms | 16.3x |
+| 50 | 0.889, 0.259 ms | 0.963, 0.305 ms | 0.928, 0.019 ms | 15.9x |
+| 100 | 0.926, 0.441 ms | 0.988, 0.542 ms | 0.966, 0.037 ms | 14.5x |
+| 200 | 0.950, 0.790 ms | 0.997, 0.940 ms | 0.986, 0.079 ms | 11.9x |
+| 400 | 0.964, 1.381 ms | 0.999, 1.673 ms | 0.996, 0.182 ms | 9.2x |
+
+**glove, n=100,000**: recall@10, p50. Brute force: 1.000, 1.152 ms
+
+| ef_search | HNSW, heuristic off | HNSW, heuristic on | FAISS HNSW | mine, heuristic on / FAISS HNSW, p50 |
+|--:|--:|--:|--:|--:|
+| 10 | 0.548, 0.115 ms | 0.719, 0.137 ms | 0.640, 0.011 ms | 12.8x |
+| 25 | 0.680, 0.202 ms | 0.841, 0.242 ms | 0.777, 0.018 ms | 13.2x |
+| 50 | 0.756, 0.331 ms | 0.905, 0.406 ms | 0.859, 0.031 ms | 12.9x |
+| 100 | 0.808, 0.578 ms | 0.950, 0.723 ms | 0.912, 0.060 ms | 12.0x |
+| 200 | 0.851, 1.018 ms | 0.975, 1.305 ms | 0.946, 0.124 ms | 10.6x |
+| 400 | 0.881, 1.850 ms | 0.988, 2.515 ms | 0.969, 0.272 ms | 9.3x |
+<!-- END latency -->
+
+![recall vs latency](benchmarks/recall_vs_latency.png)
+
+On 100,000 GloVe vectors:
+
+- **At similar recall, FAISS HNSW is about 7x faster.** Mine finds 0.905 at ef_search=50 in
+  0.406 ms. FAISS needs ef_search=100 to find 0.912, and takes 0.060 ms.
+- **My graph has a limit.** It beats my brute force up to ef_search=100 (0.950 recall in 0.723
+  ms). At ef_search=200 it is slower than the exact answer. FAISS Flat, which is also exact,
+  takes 0.520 ms, so mine beats that only up to ef_search=50.
+
+On 100,000 random vectors, the graph is faster than brute force only where it misses most of
+the true neighbors: 0.309 recall at ef_search=100. Random vectors have no clusters for a
+graph to follow, which makes them a hard test for every graph index. FAISS HNSW finds 0.270
+there.
+
+## The neighbor heuristic is the default now
+
+When a new vector joins the graph, the index has to pick its neighbors. The simple rule takes
+the nearest ones. The paper's rule (Algorithm 4) skips a candidate that is closer to a
+neighbor it already picked than to the new vector, which keeps some links between clusters.
+FAISS and hnswlib use that rule.
+
+This index used the simple rule by default until December 2026. On 100,000 GloVe vectors at
+ef_search=50, the paper's rule moves recall from 0.756 to 0.905 and p50 from 0.331 to 0.406
+ms. Raising ef_search on the old graph is a worse deal: at 100 it finds 0.808 and takes 0.578
+ms. On random vectors the rule changes little: 0.180 to 0.192 at the same size.
+
+The price is build time:
+
+<!-- BEGIN latency: build -->
+| Vectors | heuristic off | heuristic on | on / off |
+|---|--:|--:|--:|
+| gaussian, n=10,000 | 6.3 s | 11.2 s | 1.78x |
+| gaussian, n=100,000 | 82.0 s | 134.9 s | 1.65x |
+| glove, n=10,000 | 4.2 s | 9.0 s | 2.17x |
+| glove, n=100,000 | 49.4 s | 101.7 s | 2.06x |
+<!-- END latency -->
+
+Pass `heuristic_select=False` for the old rule.
+
+## Recall for each build setting
+
+Four builds, each changing one more setting. `baseline` is the old default: M=16,
+ef_construction=50, and the simple neighbor rule. The second row is the default now. Each row
+keeps the changes of the rows above it. Cost is the number of distance calculations per
+query, which does not depend on the machine or its load. FAISS reports the same count.
 
 **gaussian, n=10,000**: recall@10 (distance calculations per query)
 
@@ -101,22 +219,19 @@ does not depend on the machine or its load. FAISS reports the same count.
 
 What the tables show:
 
-- **The neighbor heuristic is the fix for real data.** On 100,000 GloVe vectors at ef=50 it
-  moves recall from 0.756 to 0.905, for 1,084 distance calculations in place of 821. The fair
-  comparison is at similar work: the default at ef=100 needs 1,288 calculations to reach
-  0.808, and the heuristic at ef=50 needs 1,084 to reach 0.905.
-- **My default loses to FAISS on real data.** FAISS uses the heuristic and my default does
-  not. With the heuristic on, my index finds 0.905 to FAISS's 0.859 at ef=50, but it also does
-  more work (1,084 calculations to 814), so that is not a like-for-like win.
-- **The heuristic changes little on random vectors.** At 100,000 vectors and ef=50 it moves
-  recall from 0.181 to 0.186.
-- **The low recall at 100,000 comes mostly from the random data.** The same default build
-  finds 0.181 on random vectors and 0.756 on GloVe. The main table above says 0.180 for the
-  random case. That is a separate run on a different machine, and rounding can move the last
-  digit.
+- **The heuristic wins at similar work.** On 100,000 GloVe vectors, the baseline at ef=100
+  needs 1,288 calculations to reach 0.808. The heuristic at ef=50 needs 1,084 to reach 0.905.
+- **Higher recall than FAISS is not a like-for-like win.** At ef=50 mine finds 0.905 to
+  FAISS's 0.859, but it does more work: 1,084 calculations to 814.
+- **The low recall at 100,000 comes mostly from the random data.** The same baseline build
+  finds 0.181 on random vectors and 0.756 on GloVe.
 
-The random vectors and queries are the ones `compare.py` uses (dim=128). The real data is
-GloVe, `glove-wiki-gigaword-100`: 400,000 word vectors with dim=100, from the
+These runs were made on a different machine from the latency runs, so recall can differ a
+little between the two sets of tables. The largest gap is on 100,000 random vectors with the
+heuristic at ef=50: 0.186 here and 0.192 there.
+
+The random vectors and queries are the ones `compare.py` uses. The real data is GloVe,
+`glove-wiki-gigaword-100`: 400,000 word vectors from the
 [gensim-data release](https://github.com/piskvorky/gensim-data/releases/tag/glove-wiki-gigaword-100),
 under the Public Domain Dedication and License (PDDL). Vectors are normalized to unit length,
 and the 2,000 GloVe queries are words that are not in the index. Settings were picked on
@@ -124,88 +239,22 @@ separate tuning queries, 500 other GloVe words that appear in neither the index 
 reported queries. The saved runs are in `benchmarks/results/`, and a test fails if these
 tables stop matching them.
 
-Not measured: query latency in milliseconds for the new settings. These tables count work,
-so they do not support any claim about faster searches. The latency tables in this README all
-use the default build on random vectors.
+## More links at layer 0 than the paper
 
-## ef_search is an operating point, not a constant
+The paper gives a new node M links on every layer. Mine gives it 2M on the bottom layer, where
+every search ends. On 10,000 random vectors at ef_search=50:
 
-Sweep of ef_search over [10, 25, 50, 100, 200, 400] at n=10k, both implementations at
-matched M=16 and efConstruction=50, ground truth from IndexFlatIP, 200 queries
-(`python benchmarks/recall_curve.py`):
+<!-- BEGIN latency: layer0 -->
+| Links for a new node at layer 0 | mean links | recall@10 | p50 | build |
+|---|--:|--:|--:|--:|
+| 2M (default) | 32.0 | 0.605 | 0.435 ms | 11.2 s |
+| M (the paper) | 25.3 | 0.534 | 0.396 ms | 5.3 s |
+<!-- END latency -->
 
-| ef_search | HNSW (Python) recall@10 | HNSW (Python) p50 | FAISS HNSW recall@10 | FAISS HNSW p50 |
-|-----------|-------------------------|-------------------|----------------------|----------------|
-| 10        | 0.239                   | 0.129 ms          | 0.215                | 0.008 ms       |
-| 25        | 0.426                   | 0.253 ms          | 0.384                | 0.016 ms       |
-| 50        | 0.623                   | 0.451 ms          | 0.562                | 0.028 ms       |
-| 100       | 0.803                   | 0.761 ms          | 0.768                | 0.055 ms       |
-| 200       | 0.933                   | 1.341 ms          | 0.928                | 0.115 ms       |
-| 400       | 0.987                   | 2.302 ms          | 0.986                | 0.249 ms       |
-
-![recall vs latency](benchmarks/recall_vs_latency.png)
-
-Both curves climb the same shape; the horizontal offset is the constant-factor language gap.
-My curve sits slightly above FAISS at every point on this random corpus. On GloVe, FAISS
-leads my default build at every ef from 50 to 400. Quoting a recall number without its ef is
-meaningless; pick the operating point the application needs.
-
-A note on absolute recall: an i.i.d. Gaussian corpus in 128 dimensions makes nearest
-neighbours nearly indistinguishable. The mean similarity margin between the true rank-1 and
-rank-10 neighbour is 0.063 at n=10k and 0.053 at n=100k on this data, so recall@10 looks
-pessimistic here for every method compared to real embedding corpora, which have cluster
-structure. The GloVe tables above measure that difference.
-
-## What happens at 100k, and where the crossover really sits
-
-Measured in one process, interleaved, best of 3 passes, 200 queries:
-
-| Operating point           | p50      | recall@10 |
-|---------------------------|----------|-----------|
-| BruteForce (exact)        | 1.98 ms  | 1.000     |
-| HNSW ef=50                | 1.04 ms  | 0.186     |
-| HNSW ef=100               | 1.78 ms  | 0.301     |
-| HNSW ef=200               | 3.47 ms  | 0.464     |
-| HNSW ef=400               | 7.01 ms  | 0.662     |
-
-At 100k my HNSW is only faster than brute force at operating points that return garbage. At
-equal latency (ef between 100 and 200) it finds under half of the true top-10. Matching the
-recall of the 10k operating point, about 0.62, requires ef=400 and runs 3.5x slower than the
-exact scan. The graph index has not usefully crossed over by 100k on this corpus at all.
-
-That statement used to be very different, and the difference is the bug. Before this round
-of fixes, `VectorStore.search` recomputed every corpus norm on every query, dragging its p50
-from 0.53 to a measured 6.57 ms at 100k (paired best-of-3: fixed version 0.08 and 1.25 ms at
-10k and 100k). Against that handicapped baseline, my HNSW at ef=50 broke even around n=13k,
-interpolating the measured brute-force line, and the old README treated the approximate
-index as the obvious winner from 10k up. The early crossover was a property of the bug, not
-of the algorithms. The honest lesson: a correct exact scan over a contiguous matrix is hard
-to beat until the corpus is far larger than the broken baseline suggested, and when the
-graph does win on raw latency, check what recall it is winning at.
-
-## Two wiring decisions, measured
-
-Both measured at n=10k, ef=50, topology seed 42, paired best-of-3 runs.
-
-**Layer-0 link count.** The paper's Algorithm 1 gives a newly inserted node M links at every
-layer and uses M_max0=2M only as the pruning cap on existing nodes. My default gives the new
-node M_max0=32 links at layer 0, which saturates the bottom layer: mean out-degree 32.0
-versus 25.4 under the paper's rule. Measured: recall@10 0.623 versus 0.545, p50 0.73 versus
-0.65 ms, build 6.9 versus 7.8 s. The saturated version ships as the default
-(`layer0_full_links=True`) because it buys 0.078 recall for about 13% query latency; the
-paper's behavior stays behind the flag. This one flag also explains most of my recall edge
-over FAISS on random vectors: under the paper's rule my index lands at 0.545, within 0.02
-of FAISS's 0.563.
-
-**Neighbor selection heuristic.** The paper's Algorithm 4 keeps a candidate only if it is
-closer to the query than to any already-selected neighbor, preserving long-range links
-between clusters, and refills from the pruned pile up to M. Implemented behind
-`heuristic_select=True`. Measured effect: recall@10 0.623 to 0.619 on topology seed 42, and
-0.616 to 0.622 on seed 7. The delta is inside seed-to-seed noise because this corpus is
-i.i.d. Gaussian: there are no clusters whose bridge links the heuristic could protect. On
-real embeddings the result is different: 0.756 to 0.905 on 100,000 GloVe vectors at ef=50.
-hnswlib and FAISS use the heuristic. Plain nearest-M is still the default here, and the
-heuristic makes builds slower.
+The extra links raise recall by 0.070, for about 10% more query time and about twice the
+build time. They also explain why my index leads FAISS on random vectors: with the paper's
+rule it finds 0.534, and FAISS finds 0.563. Pass `layer0_full_links=False` for the paper's
+rule.
 
 ## Deletes do not exist in HNSW
 
@@ -229,13 +278,10 @@ comes back short.
    index-based percentile read one rank high at every level, and at 100 queries reported
    the maximum as p99.
 
-4. My HNSW beats FAISS HNSW on recall at matched parameters on random vectors only (0.601
-   versus 0.563 at ef=50, n=10k), because it wires a new node with M_max0=32 links at layer
-   0 where the paper assigns M=16. Flip that one flag and my recall drops to 0.545, next to
-   FAISS. On 100,000 real word vectors my default loses, 0.756 to 0.859: FAISS picks
-   neighbors with the paper's heuristic and my default does not. Turning the heuristic on
-   takes mine to 0.905, with more distance calculations than FAISS. The 15x speed gap the
-   other way is C++ versus interpreter, not algorithm.
+4. At the same settings my HNSW finds more of the true neighbors than FAISS HNSW: 0.905
+   versus 0.859 on 100,000 real word vectors at ef=50. It is not a free win, because my graph
+   has more links at layer 0 and computes more distances per query. FAISS is about 13x faster
+   at the same ef, and about 7x faster when both find about 91%.
 
 5. FAISS wins on speed through vectorized C++ and cache-friendly layout. My implementation
    exists to prove the algorithm is understood, not to replace FAISS.
@@ -245,7 +291,8 @@ comes back short.
     vecstore/store.py            Brute force index, unit-norm matrix, doubling buffer
     vecstore/hnsw.py             HNSW index, tombstoned re-adds, two wiring flags
     benchmarks/harness.py        p50/p95/p99 latency measurement
-    benchmarks/recall_curve.py   ef_search sweep, markdown table + plot
+    benchmarks/latency.py        Latency, recall and build time, writes the tables and the plot
+    benchmarks/latency_results/  One JSON file per latency run, with every pass
     benchmarks/recall_study.py   Four builds on random and GloVe vectors, prints the tables
     benchmarks/results/          One JSON file per finished recall study run
     evaluation/metrics.py        Precision@K, Recall@K, MRR
@@ -259,7 +306,6 @@ comes back short.
     ./venv/bin/pip install numpy faiss-cpu==1.15.0 pytest hypothesis matplotlib
     ./venv/bin/python -m pytest
     ./venv/bin/python compare.py --n 100000
-    ./venv/bin/python benchmarks/recall_curve.py
 
 The recall study needs the GloVe file for its real-data half. Each run writes one JSON file
 per build to `benchmarks/results/`, replacing the saved one, and `table` prints the tables
@@ -270,12 +316,19 @@ above from those files:
     OMP_NUM_THREADS=1 ./venv/bin/python benchmarks/recall_study.py run glove 100000 --glove glove.gz
     ./venv/bin/python benchmarks/recall_study.py table
 
+The latency run uses the same file. On a Mac it waits until the machine is quiet. `readme`
+rewrites the latency tables and the plot from the saved runs:
+
+    ./venv/bin/python benchmarks/latency.py run gaussian 100000
+    ./venv/bin/python benchmarks/latency.py run glove 100000 --glove glove.gz
+    ./venv/bin/python benchmarks/latency.py readme
+
 The test suite covers an exactness check of brute-force search against a pure-Python cosine
 reference over 200 queries, hypothesis property tests over the graph invariants (degree
 caps, layer nesting, entry point placement, layer-0 BFS reachability) and the search
 contract (arity, ordering, uniqueness, score bounds), a check of the neighbor heuristic
-against the paper's Algorithm 4 written the slow way, a check that the recall study tables
-in this README match the saved runs, edge cases (empty index, single
+against the paper's Algorithm 4 written the slow way, a check that the tables in this
+README match the saved runs, edge cases (empty index, single
 vector, top_k > n, zero vectors, duplicate vectors, duplicate doc_ids, dim mismatch), and a
 recall@10 >= 0.55 regression gate at n=10k ef=50 so a refactor that quietly breaks the
 graph fails the build.

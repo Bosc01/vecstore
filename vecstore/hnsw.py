@@ -9,8 +9,9 @@ class HNSWIndex:
     every internal distance is 1 - dot.
 
     Constructor flags, both benchmarked in the README:
-      heuristic_select: use the paper's Algorithm 4 neighbor heuristic instead
-        of plain nearest-M when wiring nodes.
+      heuristic_select: use the paper's Algorithm 4 neighbor heuristic when
+        wiring nodes. False picks the plain nearest M, which builds faster and
+        finds less on clustered data.
       layer0_full_links: give a new node M_max0 links at layer 0 (this repo's
         original behavior) instead of the paper's M; M_max0 stays the prune
         cap on existing nodes either way.
@@ -21,7 +22,7 @@ class HNSWIndex:
     """
 
     def __init__(self, dim: int, M: int = 16, ef_construction: int = 50, seed: int = 42,
-                 heuristic_select: bool = False, layer0_full_links: bool = True):
+                 heuristic_select: bool = True, layer0_full_links: bool = True):
         self.dim = dim
         self.M = M
         self.M_max0 = M * 2

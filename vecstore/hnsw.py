@@ -3,6 +3,8 @@ import heapq
 import numpy as np
 from collections import defaultdict
 
+from vecstore.packed import PackedGraph
+
 
 class HNSWIndex:
     """HNSW over cosine similarity. Vectors are unit-normalized at insert, so
@@ -19,6 +21,9 @@ class HNSWIndex:
     Re-adding an existing doc_id tombstones the old node: HNSW has no clean
     delete, so the dead node stays in the graph for routing and is filtered
     out of results. len(self) counts live docs only.
+
+    After pack(), search walks the graph in C++ and finds the same nodes. The
+    next add goes back to the Python walk until pack() is called again.
     """
 
     def __init__(self, dim: int, M: int = 16, ef_construction: int = 50, seed: int = 42,
@@ -42,6 +47,13 @@ class HNSWIndex:
         self._doc_to_node = {}
         self._node_to_doc = {}
         self._dead = set()
+        self._packed = None
+
+    def pack(self):
+        if self._next_id == 0:
+            raise ValueError("the index is empty")
+        layers = [self._graph[layer] for layer in range(self._max_layer + 1)]
+        self._packed = PackedGraph(self._mat[: self._next_id], layers, self._entry_point)
 
     def _random_level(self):
         # P(level >= l) = M^-l, the same geometric distribution as the paper's
@@ -157,6 +169,7 @@ class HNSWIndex:
         if doc_id in self._doc_to_node:
             self._dead.add(self._doc_to_node[doc_id])
 
+        self._packed = None
         node_id = self._next_id
         self._ensure_capacity(node_id + 1)
         self._mat[node_id] = vec
@@ -209,6 +222,19 @@ class HNSWIndex:
             self._max_layer = node_level
             self._entry_point = node_id
 
+    def _walk(self, vec, ef):
+        # the ef nodes found, nearest first, and the distances to them
+        if self._packed is not None:
+            candidates, distances = self._packed.search(vec, ef)
+            return candidates, dict(zip(candidates, distances))
+        dist_cache = {}
+        entry_points = [self._entry_point]
+        for layer in range(self._max_layer, 0, -1):
+            entry_points = self._search_layer(vec, entry_points, ef=1, layer=layer, dist_cache=dist_cache)
+        candidates = self._search_layer(vec, entry_points, ef=ef, layer=0, dist_cache=dist_cache)
+        candidates.sort(key=lambda n: dist_cache[n])
+        return candidates, dist_cache
+
     def search(self, query, top_k=10, ef_search=50):
         """Return exactly min(top_k, len(self)) (doc_id, score) pairs, sorted
         by descending cosine similarity, scores in [-1, 1], no doc repeated.
@@ -230,14 +256,7 @@ class HNSWIndex:
 
         expected = min(top_k, live)
         ef = max(ef_search, top_k)
-        dist_cache = {}
-        entry_points = [self._entry_point]
-
-        for layer in range(self._max_layer, 0, -1):
-            entry_points = self._search_layer(vec, entry_points, ef=1, layer=layer, dist_cache=dist_cache)
-
-        candidates = self._search_layer(vec, entry_points, ef=ef, layer=0, dist_cache=dist_cache)
-        candidates.sort(key=lambda n: dist_cache[n])
+        candidates, dist_cache = self._walk(vec, ef)
 
         picked = []
         for node_id in candidates:

@@ -10,7 +10,11 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
@@ -18,4 +22,5 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install numpy faiss-cpu==1.15.0 pytest hypothesis
+      - run: make
       - run: python -m pytest -q

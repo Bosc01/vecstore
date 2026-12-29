@@ -1,7 +1,7 @@
 # Vector Retrieval Engine
 
-A vector search engine built from scratch in Python: brute force and HNSW, benchmarked
-against FAISS with recall measured against exact ground truth.
+A vector search engine built from scratch: brute force and HNSW in Python, with an optional C++
+search, benchmarked against FAISS with recall measured against exact ground truth.
 
 ## What this is
 
@@ -256,6 +256,30 @@ build time. They also explain why my index leads FAISS on random vectors: with t
 rule it finds 0.534, and FAISS finds 0.563. Pass `layer0_full_links=False` for the paper's
 rule.
 
+## The search in C++
+
+In Python, a query spends most of its time on heaps, sets and small NumPy calls, not on
+distances. `pack()` copies the finished graph into flat arrays, and `vecstore/walk.cpp`
+searches them:
+
+    index = HNSWIndex(dim=100)
+    ...                         # add the vectors
+    index.pack()
+    index.search(query)         # now walks the graph in C++
+
+- **It finds the same nodes.** The C++ walk breaks ties the way the Python heaps do. A
+  property test runs both on graphs whose distances are exact in float32, and compares every
+  node and distance. On other data the two can differ in the last digits, because NumPy and
+  C++ add up a dot product in a different order.
+- **Links are one array per graph, not one list per node.** A node's links sit next to each
+  other in memory.
+- **It asks for vectors before it needs them.** The walk first prefetches every unseen
+  neighbor, then computes the distances, so it waits less for memory.
+- **It only reads.** Several threads can search one index at the same time.
+
+Building the graph is still Python. An `add` after `pack()` puts the search back in Python
+until the next `pack()`.
+
 ## Deletes do not exist in HNSW
 
 Re-adding an existing doc_id tombstones the old node: it stays in the graph as a routing
@@ -290,6 +314,8 @@ comes back short.
 
     vecstore/store.py            Brute force index, unit-norm matrix, doubling buffer
     vecstore/hnsw.py             HNSW index, tombstoned re-adds, two wiring flags
+    vecstore/packed.py           The graph as flat arrays, for the C++ search
+    vecstore/walk.cpp            The search walk in C++
     benchmarks/harness.py        p50/p95/p99 latency measurement
     benchmarks/latency.py        Latency, recall and build time, writes the tables and the plot
     benchmarks/latency_results/  One JSON file per latency run, with every pass
@@ -304,6 +330,7 @@ comes back short.
 
     python3 -m venv venv
     ./venv/bin/pip install numpy faiss-cpu==1.15.0 pytest hypothesis matplotlib
+    make                         # compiles the C++ search, needs a C++17 compiler
     ./venv/bin/python -m pytest
     ./venv/bin/python compare.py --n 100000
 
@@ -327,7 +354,8 @@ The test suite covers an exactness check of brute-force search against a pure-Py
 reference over 200 queries, hypothesis property tests over the graph invariants (degree
 caps, layer nesting, entry point placement, layer-0 BFS reachability) and the search
 contract (arity, ordering, uniqueness, score bounds), a check of the neighbor heuristic
-against the paper's Algorithm 4 written the slow way, a check that the tables in this
+against the paper's Algorithm 4 written the slow way, a check that the C++ search finds what
+the Python search finds, a check that the tables in this
 README match the saved runs, edge cases (empty index, single
 vector, top_k > n, zero vectors, duplicate vectors, duplicate doc_ids, dim mismatch), and a
 recall@10 >= 0.55 regression gate at n=10k ef=50 so a refactor that quietly breaks the

@@ -18,4 +18,5 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install numpy faiss-cpu==1.15.0 pytest hypothesis
+      - run: make
       - run: python -m pytest -q

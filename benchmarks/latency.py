@@ -49,9 +49,12 @@ MIN_IDLE_PCT, MAX_LOAD, MAX_WAIT_S = 90, 3, 2 * 3600
 
 BRUTE, FLAT, FAISS_HNSW = "brute force", "FAISS Flat", "FAISS HNSW"
 OFF, ON, PAPER = "HNSW, heuristic off", "HNSW, heuristic on", "HNSW, heuristic on, M links at layer 0"
+CPP = "HNSW, C++"  # the settings of ON, built and searched in C++
 FLAGS = {OFF: {"heuristic_select": False, "layer0_full_links": True},
          ON: {"heuristic_select": True, "layer0_full_links": True},
          PAPER: {"heuristic_select": True, "layer0_full_links": False}}
+FLAGS[CPP] = FLAGS[ON]
+COLORS = {OFF: "tab:gray", ON: "tab:blue", CPP: "tab:green", FAISS_HNSW: "tab:orange"}
 
 
 def output(*command):
@@ -86,7 +89,7 @@ def run(dataset, n, glove_path):
     record = {
         "dataset": dataset, "n": n, "queries": NUM_QUERIES, "top_k": TOP_K, "seed": SEED, "M": M,
         "ef_construction": EF_CONSTRUCTION, "commit": output("git", "rev-parse", "--short", "HEAD").strip(),
-        "uncommitted_changes": bool(output("git", "status", "--porcelain", "--", "*.py").strip()),
+        "uncommitted_changes": bool(output("git", "status", "--porcelain", "--", "*.py", "*.cpp").strip()),
         "cpu": output("sysctl", "-n", "machdep.cpu.brand_string").strip() if sys.platform == "darwin" else platform.processor(),
         "os": platform.platform(), "python": platform.python_version(), "numpy": np.__version__,
         "faiss": faiss.__version__, "threads": THREADS | {"faiss": faiss.omp_get_max_threads()},
@@ -95,18 +98,28 @@ def run(dataset, n, glove_path):
     dim = record["dim"] = corpus.shape[1]
 
     record["builds"], mine = [], {}
-    names = [OFF, ON] + ([PAPER] if (dataset, n) == ("gaussian", 10_000) else [])
+    names = [OFF, ON, CPP, FAISS_HNSW] + ([PAPER] if (dataset, n) == ("gaussian", 10_000) else [])
     for i in range(BUILDS):
         for name in names[::-1] if i % 2 else names:
             state = wait_until_quiet()
-            index = HNSWIndex(dim=dim, M=M, ef_construction=EF_CONSTRUCTION, seed=SEED, **FLAGS[name])
+            if name == FAISS_HNSW:
+                index = faiss.IndexHNSWFlat(dim, M, faiss.METRIC_INNER_PRODUCT)
+                index.hnsw.efConstruction = EF_CONSTRUCTION
+            else:
+                index = HNSWIndex(dim=dim, M=M, ef_construction=EF_CONSTRUCTION, seed=SEED, **FLAGS[name])
             start = time.perf_counter()
-            for doc_id, vector in enumerate(corpus):
-                index.add(doc_id, vector)
+            if name == FAISS_HNSW:
+                index.add(corpus)
+            elif name == CPP:
+                index.build(range(n), corpus)
+            else:
+                for doc_id, vector in enumerate(corpus):
+                    index.add(doc_id, vector)
             seconds = round(time.perf_counter() - start, 3)
             record["builds"].append({"index": name, "seconds": seconds, "before": state})
             print("built", name, seconds, flush=True)
             mine[name] = index
+    theirs = mine.pop(FAISS_HNSW)
     record["mean_layer0_links"] = {name: round(float(np.mean([len(links) for links in index._graph[0].values()])), 1)
                                    for name, index in mine.items()}
 
@@ -114,9 +127,6 @@ def run(dataset, n, glove_path):
     brute.add_batch(enumerate(corpus))
     flat = faiss.IndexFlatIP(dim)
     flat.add(corpus)
-    theirs = faiss.IndexHNSWFlat(dim, M, faiss.METRIC_INNER_PRODUCT)
-    theirs.hnsw.efConstruction = EF_CONSTRUCTION
-    theirs.add(corpus)
 
     def search_faiss(index):
         def search(query, top_k):
@@ -174,13 +184,20 @@ def build_seconds(record, name):
     return min(b["seconds"] for b in record["builds"] if b["index"] == name)
 
 
+def graphs(record):
+    """The graph indexes of a run. Runs from before the C++ code do not have it."""
+    saved = {p["index"] for p in record["points"]}
+    return [name for name in (OFF, ON, CPP, FAISS_HNSW) if name in saved]
+
+
 def main_table():
     lines = []
     for (dataset, n), r in records().items():
         lines += [f"**{dataset}, n={n:,}**, HNSW at ef_search=50", "",
                   "| Index | p50 | p95 | p99 | recall@10 |", "|---|--:|--:|--:|--:|"]
-        for name, ef in [(BRUTE, None), (OFF, 50), (ON, 50), (FLAT, None), (FAISS_HNSW, 50)]:
-            p = best(r, name, ef)
+        *mine, faiss_hnsw = graphs(r)
+        for name in [BRUTE, *mine, FLAT, faiss_hnsw]:
+            p = best(r, name, None if name in (BRUTE, FLAT) else 50)
             lines.append(f"| {name} | {p['p50_ms']:.3f} ms | {p['p95_ms']:.3f} ms | {p['p99_ms']:.3f} ms | {p['recall_at_10']:.3f} |")
         lines.append("")
     return "\n".join(lines)
@@ -189,21 +206,25 @@ def main_table():
 def sweep_table():
     lines = []
     for (dataset, n), r in records().items():
+        names = graphs(r)
+        mine = names[-2].removeprefix("HNSW, ")
         lines += [f"**{dataset}, n={n:,}**: recall@10, p50. Brute force: 1.000, {best(r, BRUTE)['p50_ms']:.3f} ms", "",
-                  f"| ef_search | {OFF} | {ON} | {FAISS_HNSW} | mine, heuristic on / FAISS HNSW, p50 |", "|--:|--:|--:|--:|--:|"]
+                  f"| ef_search | {' | '.join(names)} | mine, {mine} / FAISS HNSW, p50 |", "|--:" * (len(names) + 2) + "|"]
         for ef in EF_SWEEP:
-            cells = [best(r, name, ef) for name in (OFF, ON, FAISS_HNSW)]
+            cells = [best(r, name, ef) for name in names]
             lines.append(f"| {ef} | " + " | ".join(f"{p['recall_at_10']:.3f}, {p['p50_ms']:.3f} ms" for p in cells)
-                         + f" | {cells[1]['p50_ms'] / cells[2]['p50_ms']:.1f}x |")
+                         + f" | {cells[-2]['p50_ms'] / cells[-1]['p50_ms']:.1f}x |")
         lines.append("")
     return "\n".join(lines)
 
 
 def build_table():
-    lines = ["| Vectors | heuristic off | heuristic on | on / off |", "|---|--:|--:|--:|"]
-    for (dataset, n), r in records().items():
-        off, on = build_seconds(r, OFF), build_seconds(r, ON)
-        lines.append(f"| {dataset}, n={n:,} | {off:.1f} s | {on:.1f} s | {on / off:.2f}x |")
+    runs = records()
+    # only the runs with the C++ code timed the build of FAISS
+    names = [name for name in (OFF, ON, CPP, FAISS_HNSW) if all(name in {b["index"] for b in r["builds"]} for r in runs.values())]
+    lines = [f"| Vectors | {' | '.join(names)} |", "|---" + "|--:" * len(names) + "|"]
+    for (dataset, n), r in runs.items():
+        lines.append(f"| {dataset}, n={n:,} | " + " | ".join(f"{build_seconds(r, name):.1f} s" for name in names) + " |")
     return "\n".join(lines) + "\n"
 
 
@@ -231,9 +252,10 @@ def plot():
 
     fig, axes = plt.subplots(2, 2, figsize=(11, 8.5), sharey=True)
     for ax, ((dataset, n), r) in zip(axes.flat, records().items()):
-        for name, color in [(OFF, "tab:gray"), (ON, "tab:blue"), (FAISS_HNSW, "tab:orange")]:
+        for name in graphs(r):
             points = [best(r, name, ef) for ef in EF_SWEEP]
-            ax.plot([p["p50_ms"] for p in points], [p["recall_at_10"] for p in points], marker="o", color=color, label=name)
+            ax.plot([p["p50_ms"] for p in points], [p["recall_at_10"] for p in points], marker="o", color=COLORS[name],
+                    label=name)
         ax.axvline(best(r, BRUTE)["p50_ms"], color="black", linestyle="--", linewidth=1, label="brute force (recall 1.0)")
         ax.set(xscale="log", title=f"{dataset}, n={n:,}", xlabel="p50 query latency (ms, log scale)", ylabel="recall@10")
         ax.grid(True, which="both", alpha=0.3)

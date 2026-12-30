@@ -3,7 +3,7 @@ import heapq
 import numpy as np
 from collections import defaultdict
 
-from vecstore.packed import PackedGraph
+from vecstore.packed import PackedGraph, build_layers
 
 
 class HNSWIndex:
@@ -22,8 +22,9 @@ class HNSWIndex:
     delete, so the dead node stays in the graph for routing and is filtered
     out of results. len(self) counts live docs only.
 
-    After pack(), search walks the graph in C++ and finds the same nodes. The
-    next add goes back to the Python walk until pack() is called again.
+    build() fills an empty index in C++. After build() or pack(), search walks
+    the graph in C++ and finds the same nodes. The next add goes back to the
+    Python walk until pack() is called again.
     """
 
     def __init__(self, dim: int, M: int = 16, ef_construction: int = 50, seed: int = 42,
@@ -124,7 +125,8 @@ class HNSWIndex:
                     if len(result) > ef:
                         heapq.heappop(result)
 
-        return [node_id for _, _, node_id in result]
+        # nearest first
+        return [node_id for _, _, node_id in sorted(result, reverse=True)]
 
     def _select_neighbors(self, query_vec, candidates, M, dist_cache):
         if not self.heuristic_select:
@@ -157,6 +159,33 @@ class HNSWIndex:
                 break
             selected.append(i)
         return [ordered[i] for i in selected]
+
+    def build(self, doc_ids, vectors):
+        """Add every vector in C++, with the links that add() would make."""
+        if self._next_id:
+            raise ValueError("build needs an empty index")
+        doc_ids = list(doc_ids)
+        vectors = np.asarray(vectors, dtype=np.float32)
+        if vectors.shape != (len(doc_ids), self.dim) or not doc_ids:
+            raise ValueError(f"expected vectors of shape ({len(doc_ids)}, {self.dim}), got {vectors.shape}")
+        if len(set(doc_ids)) != len(doc_ids):
+            raise ValueError("a doc_id appears twice")
+        norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+        if not np.isfinite(norms).all():
+            raise ValueError("a vector is not finite")
+        mat = np.ascontiguousarray(vectors / np.where(norms == 0, 1, norms))
+        levels = [self._random_level() for _ in doc_ids]
+        layers = build_layers(mat, levels, self.M, self.ef_construction, self.heuristic_select, self.layer0_full_links)
+
+        self._mat = mat
+        self._next_id = len(doc_ids)
+        self._doc_to_node = {doc_id: node for node, doc_id in enumerate(doc_ids)}
+        self._node_to_doc = dict(enumerate(doc_ids))
+        for layer, links in enumerate(layers):
+            self._graph[layer] = defaultdict(list, links)
+        self._max_layer = len(layers) - 1
+        self._entry_point = levels.index(self._max_layer)
+        self.pack()
 
     def add(self, doc_id, vector):
         vec = np.asarray(vector, dtype=np.float32)
@@ -232,7 +261,6 @@ class HNSWIndex:
         for layer in range(self._max_layer, 0, -1):
             entry_points = self._search_layer(vec, entry_points, ef=1, layer=layer, dist_cache=dist_cache)
         candidates = self._search_layer(vec, entry_points, ef=ef, layer=0, dist_cache=dist_cache)
-        candidates.sort(key=lambda n: dist_cache[n])
         return candidates, dist_cache
 
     def search(self, query, top_k=10, ef_search=50):

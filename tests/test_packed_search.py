@@ -1,4 +1,4 @@
-"""pack() moves the search walk to C++. It has to find what the Python walk finds."""
+"""The C++ code has to make the graph that add() makes, and find what the Python walk finds."""
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -44,7 +44,43 @@ def test_finds_the_same_nodes_as_the_python_walk(n, shape, M, ef, seed):
     walks = [index._walk(q, ef) for q in queries]
     index.pack()
     for q, (nodes, distances) in zip(queries, walks):
-        assert index._walk(q, ef)[1] == {node: distances[node] for node in nodes}
+        found, found_distances = index._walk(q, ef)
+        assert found == nodes
+        assert found_distances == {node: distances[node] for node in nodes}
+
+
+@given(st.integers(1, 150), st.sampled_from([(5, 4), (33, 16)]), st.sampled_from([2, 4, 16]),
+       st.sampled_from([5, 20, 50]), st.booleans(), st.booleans(), st.integers(0, 2**31 - 1))
+@settings(max_examples=100, deadline=None)
+def test_build_makes_the_same_graph_as_add(n, shape, M, ef_construction, heuristic, full_links, seed):
+    rng = np.random.default_rng(seed)
+    vectors = exact_vectors(rng, n + 5, *shape)
+    one, other = (HNSWIndex(shape[0], M, ef_construction, seed, heuristic, full_links) for _ in range(2))
+    for doc_id in range(n):
+        one.add(doc_id, vectors[doc_id])
+    other.build(range(n), vectors[:n])
+    # adds after a build go on from the same state
+    for step in range(2):
+        assert one._graph == other._graph
+        assert (one._entry_point, one._max_layer) == (other._entry_point, other._max_layer)
+        for doc_id in range(n, n + 5):
+            one.add(doc_id, vectors[doc_id])
+            other.add(doc_id, vectors[doc_id])
+
+
+@pytest.mark.parametrize("doc_ids, vectors", [([], np.ones((0, 4))), ([1, 2], np.ones((2, 3))), ([1], np.ones((2, 4))),
+                                              ([1, 1], np.ones((2, 4))), ([1], [[1, 2, 3, np.nan]])])
+def test_build_refuses_bad_input(doc_ids, vectors):
+    index = HNSWIndex(dim=4)
+    with pytest.raises(ValueError):
+        index.build(doc_ids, vectors)
+    assert index.search(np.ones(4)) == []
+
+
+def test_build_needs_an_empty_index():
+    index, _ = build(3, 4)
+    with pytest.raises(ValueError):
+        index.build([7], np.ones((1, 4)))
 
 
 def test_equal_distances_keep_the_contract():
